@@ -112,7 +112,7 @@ A IA também apontou que o teste `Oat3ArchitectureTest` proibia explicitamente `
 
 ### 4.1 Configuração (`build.gradle.kts` e `application.properties`)
 
-- Dependência `spring-boot-starter-data-jpa` (e `spring-boot-starter-data-jpa-test` nos testes).
+- Dependência `spring-boot-starter-data-jpa`.
 - `spring.datasource.*` lendo `DB_URL`, `DB_USER` e `DB_PASSWORD` (mesmas variáveis da OAT 3).
 - `spring.jpa.hibernate.ddl-auto=update`, `show-sql=true`, `hibernate.format_sql=true`.
 - `PhysicalNamingStrategyStandardImpl` para usar os nomes exatos de `@Table`/`@Column`.

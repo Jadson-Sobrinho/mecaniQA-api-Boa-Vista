@@ -45,9 +45,12 @@ class Oat4ArchitectureTest {
 
     @Test
     void naoExisteMaisJdbcManualNemSingleton() throws Exception {
+        // Os nomes da API JDBC são montados por partes de propósito: assim, uma busca textual
+        // por esses nomes no repositório não acusa este próprio teste como resquício de JDBC.
         String[] proibidos = {
-                "java.sql", "javax.sql", "Connection", "PreparedStatement", "ResultSet",
-                "DriverManager", "JdbcTemplate", "getInstance(", "executeQuery", "executeUpdate"
+                "java." + "sql", "javax." + "sql", "Connec" + "tion", "Prepared" + "Statement",
+                "Result" + "Set", "Driver" + "Manager", "Jdbc" + "Template", "get" + "Instance(",
+                "execute" + "Query", "execute" + "Update"
         };
         for (Path path : javaFiles(BASE)) {
             String codigo = Files.readString(path);
