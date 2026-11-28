@@ -1,136 +1,252 @@
 package br.com.mecaniQA.api;
 
-import br.com.mecaniQA.api.config.ConnectionFactory;
-import br.com.mecaniQA.api.dto.*;
-import br.com.mecaniQA.api.model.*;
-import br.com.mecaniQA.api.repository.*;
-import br.com.mecaniQA.api.service.*;
-import br.com.mecaniQA.api.exception.*;
-import org.junit.jupiter.api.*;
+import br.com.mecaniQA.api.dto.ItemPedidoPecaDTO;
+import br.com.mecaniQA.api.dto.OrdemServicoDTO;
+import br.com.mecaniQA.api.dto.PecaDTO;
+import br.com.mecaniQA.api.dto.PedidoPecasDTO;
+import br.com.mecaniQA.api.dto.ServicoDTO;
+import br.com.mecaniQA.api.exception.ConflitoDadosException;
+import br.com.mecaniQA.api.exception.DadosInvalidosException;
+import br.com.mecaniQA.api.exception.RecursoNaoEncontradoException;
+import br.com.mecaniQA.api.model.CategoriaPeca;
+import br.com.mecaniQA.api.model.OrdemServico;
+import br.com.mecaniQA.api.model.Peca;
+import br.com.mecaniQA.api.model.PedidoPecas;
+import br.com.mecaniQA.api.model.Servico;
+import br.com.mecaniQA.api.model.StatusOrdemServico;
+import br.com.mecaniQA.api.model.StatusPedidoPecas;
+import br.com.mecaniQA.api.repository.OrdemServicoRepository;
+import br.com.mecaniQA.api.repository.PecaRepository;
+import br.com.mecaniQA.api.repository.PedidoPecasRepository;
+import br.com.mecaniQA.api.repository.ServicoRepository;
+import br.com.mecaniQA.api.service.OrdemServicoService;
+import br.com.mecaniQA.api.service.PecaService;
+import br.com.mecaniQA.api.service.PedidoPecasService;
+import br.com.mecaniQA.api.service.ServicoService;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.transaction.support.TransactionTemplate;
+
 import java.math.BigDecimal;
-import java.nio.file.*;
-import java.sql.*;
-import java.util.*;
-import java.util.concurrent.*;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
 import static org.junit.jupiter.api.Assertions.*;
 
-   
-                                                                           
-                                                                                        
-                                                                                               
-   
-@EnabledIfEnvironmentVariable(named="TEST_DB_URL",matches=".+")
+/**
+ * Testes de integração com um MySQL real usando Spring Data JPA.
+ *
+ * Rodam apenas quando TEST_DB_URL aponta para um banco chamado mecaniqa_test
+ * (o Gradle repassa TEST_DB_* como DB_* para a JVM de teste). Exemplo:
+ *   TEST_DB_URL=jdbc:mysql://localhost:3306/mecaniqa_test TEST_DB_USER=mecaniqa \
+ *   TEST_DB_PASSWORD=... ./gradlew test
+ *
+ * O schema oficial (database/schema.sql) é aplicado antes e o Hibernate apenas
+ * valida que as entidades batem com ele (ddl-auto=validate).
+ */
+@SpringBootTest(properties = {
+        "spring.sql.init.mode=always",
+        "spring.sql.init.schema-locations=file:database/schema.sql",
+        "spring.jpa.hibernate.ddl-auto=validate",
+        "spring.jpa.show-sql=false"
+})
+@EnabledIfEnvironmentVariable(named = "TEST_DB_URL", matches = ".+")
 class MySqlIntegrationTest {
-    ConnectionFactory db;
-    PecaRepository pecas;
-    ServicoRepository servicos;
-    PedidoPecasRepository pedidos;
-    OrdemServicoRepository ordens;
-    PedidoPecasService service;
-    @BeforeEach void setup() throws Exception {
-        String url=System.getenv("TEST_DB_URL");
-        if (!url.matches("jdbc:mysql://[^/]+/mecaniqa_test(\\?.*)?"))
+
+    @Autowired PecaRepository pecas;
+    @Autowired ServicoRepository servicos;
+    @Autowired PedidoPecasRepository pedidos;
+    @Autowired OrdemServicoRepository ordens;
+    @Autowired PecaService pecaService;
+    @Autowired ServicoService servicoService;
+    @Autowired PedidoPecasService pedidoService;
+    @Autowired OrdemServicoService ordemService;
+    @Autowired TransactionTemplate transactionTemplate;
+
+    @BeforeAll
+    static void somenteBancoDeTeste() {
+        String url = System.getenv("TEST_DB_URL");
+        if (!url.matches("jdbc:mysql://[^/]+/mecaniqa_test(\\?.*)?")) {
             throw new IllegalArgumentException("Use exclusivamente o banco mecaniqa_test.");
-        db=ConnectionFactory.getInstance();
-        if (!url.equals(db.getUrl()))
-            throw new IllegalStateException("DB_URL da JVM de teste difere de TEST_DB_URL. Execute pelo Gradle (./gradlew test).");
-        try(Connection c=db.getConnection(); Statement s=c.createStatement()) {
-            String ddl=Files.readString(Path.of("database/schema.sql")).replaceAll("(?m)^--.*$", "");
-            for(String sql:ddl.split(";")) if(!sql.isBlank()) s.execute(sql);
-            for(String table:List.of("itens_pedido_peca","ordem_servico_pecas","ordem_servico_servicos","pedidos_pecas","ordens_servico","pecas","servicos"))
-                s.executeUpdate("DELETE FROM "+table);
         }
-        pecas=PecaRepository.getInstance(); servicos=ServicoRepository.getInstance();
-        pedidos=PedidoPecasRepository.getInstance(); ordens=OrdemServicoRepository.getInstance();
-        service=new PedidoPecasService();
     }
-    Peca novaPeca() {return new Peca("Filtro","123","Marca",5,new BigDecimal("10.10"),new BigDecimal("20.20"),CategoriaPeca.MOTOR);}
-    Peca peca() {return pecas.save(novaPeca());}
-    @Test void pecaCrudAndDatesSurviveNewConnection() throws Exception {
-        Peca p=peca(); assertTrue(p.getCodigo()>0); assertTrue(pecas.existsById(p.getCodigo()));
-        var created=p.getDataCadastro();
-        p.setNome("Filtro novo"); p=pecas.update(p);
-        assertEquals(created,p.getDataCadastro()); assertEquals("Filtro novo",p.getNome());
-        assertEquals(new BigDecimal("20.20"),p.getPrecoVenda());
-        try(Connection c=db.getConnection(); PreparedStatement ps=c.prepareStatement("SELECT nome FROM pecas WHERE codigo=?")) {
-            ps.setLong(1,p.getCodigo());
-            try(ResultSet rs=ps.executeQuery()) { assertTrue(rs.next()); assertEquals(p.getNome(),rs.getString(1)); }
+
+    @BeforeEach
+    void limparBanco() {
+        pedidos.deleteAll();
+        ordens.deleteAll();
+        pecas.deleteAll();
+        servicos.deleteAll();
+    }
+
+    private PecaDTO pecaDTO(String nome) {
+        return new PecaDTO(null, nome, "789", "Bosch", 5, new BigDecimal("10.10"),
+                new BigDecimal("20.20"), CategoriaPeca.MOTOR, null, "Preto");
+    }
+
+    @Test
+    void crudDePecaPreservaDataDeCadastro() {
+        PecaDTO criada = pecaService.criar(pecaDTO("Filtro"));
+        assertNotNull(criada.getCodigo());
+        Peca salva = pecas.findById(criada.getCodigo()).orElseThrow();
+        LocalDateTime cadastro = salva.getDataCadastro();
+        assertNotNull(cadastro);
+
+        PecaDTO alteracao = pecaDTO("Filtro novo");
+        PecaDTO atualizada = pecaService.atualizar(criada.getCodigo(), alteracao);
+        assertEquals("Filtro novo", atualizada.getNome());
+        assertEquals(new BigDecimal("20.20"), atualizada.getPrecoVenda());
+
+        Peca recarregada = pecas.findById(criada.getCodigo()).orElseThrow();
+        assertEquals(cadastro, recarregada.getDataCadastro());
+        assertFalse(recarregada.getDataUltimaAtualizacao().isBefore(cadastro));
+
+        assertEquals(1, pecaService.listar().size());
+        pecaService.excluir(criada.getCodigo());
+        assertThrows(RecursoNaoEncontradoException.class, () -> pecaService.buscar(criada.getCodigo()));
+    }
+
+    @Test
+    void crudDeServico() {
+        ServicoDTO criado = servicoService.criar(new ServicoDTO(null, "Troca de óleo", 60, new BigDecimal("100.00")));
+        assertEquals(60, servicoService.buscar(criado.getCodigo()).getTempoEstimado());
+        ServicoDTO atualizado = servicoService.atualizar(criado.getCodigo(),
+                new ServicoDTO(null, "Troca de óleo sintético", 90, new BigDecimal("150.00")));
+        assertEquals(90, atualizado.getTempoEstimado());
+        assertEquals("Troca de óleo sintético", atualizado.getNome());
+        assertEquals(1, servicoService.listar().size());
+        servicoService.excluir(criado.getCodigo());
+        assertTrue(servicos.findById(criado.getCodigo()).isEmpty());
+    }
+
+    @Test
+    void ordemPreservaVinculosNoUpdateEProtegeReferencias() {
+        Peca peca = pecas.save(new Peca("Pastilha", "1", "Cobreq", 3, BigDecimal.ONE, BigDecimal.TEN, CategoriaPeca.FREIOS));
+        Servico servico = servicos.save(new Servico("Troca de pastilha", 45, BigDecimal.TEN));
+        OrdemServico ordem = ordens.save(new OrdemServico.Builder()
+                .descricao("Revisão").pecas(List.of(peca)).servicos(List.of(servico)).build());
+
+        ordemService.atualizar(ordem.getCodigo(), new OrdemServicoDTO(null, "Revisão anual", StatusOrdemServico.PAGO));
+
+        transactionTemplate.executeWithoutResult(status -> {
+            OrdemServico recarregada = ordens.findById(ordem.getCodigo()).orElseThrow();
+            assertEquals("Revisão anual", recarregada.getDescricao());
+            assertEquals(StatusOrdemServico.PAGO, recarregada.getStatus());
+            assertEquals(1, recarregada.getPecas().size());
+            assertEquals(1, recarregada.getServicos().size());
+        });
+
+        // serviço/peça vinculados a uma ordem não podem ser excluídos (409)
+        assertThrows(ConflitoDadosException.class, () -> servicoService.excluir(servico.getCodigo()));
+        assertThrows(ConflitoDadosException.class, () -> pecaService.excluir(peca.getCodigo()));
+        assertTrue(ordens.existsByPecas_Codigo(peca.getCodigo()));
+        assertTrue(ordens.existsByServicos_Codigo(servico.getCodigo()));
+
+        ordemService.excluir(ordem.getCodigo());
+        servicoService.excluir(servico.getCodigo());
+        pecaService.excluir(peca.getCodigo());
+        assertEquals(0, ordens.count());
+    }
+
+    @Test
+    void itensEStatusDoPedidoPersistemEProtegemPecas() {
+        Long pecaId = pecaService.criar(pecaDTO("Vela")).getCodigo();
+        Long pedidoId = pedidoService.criar(new PedidoPecasDTO()).getCodigo();
+        assertEquals(StatusPedidoPecas.EM_ORCAMENTO, pedidoService.buscar(pedidoId).getStatus());
+
+        PedidoPecasDTO comItem = pedidoService.adicionarItem(pedidoId, new ItemPedidoPecaDTO(null, pecaId, 2));
+        assertEquals(1, comItem.getItens().size());
+        assertNotNull(comItem.getItens().get(0).getCodigo());
+        assertEquals(pecaId, comItem.getItens().get(0).getPecaCodigo());
+
+        // peça usada em pedido não pode ser excluída (409)
+        assertTrue(pedidos.existsByItens_Peca_Codigo(pecaId));
+        assertThrows(ConflitoDadosException.class, () -> pecaService.excluir(pecaId));
+
+        PedidoPecasDTO status = new PedidoPecasDTO();
+        status.setStatus(StatusPedidoPecas.PAGO);
+        assertEquals(StatusPedidoPecas.PAGO, pedidoService.alterarStatus(pedidoId, status).getStatus());
+        assertThrows(DadosInvalidosException.class,
+                () -> pedidoService.adicionarItem(pedidoId, new ItemPedidoPecaDTO(null, pecaId, 1)));
+
+        assertEquals(1, pedidoService.listar().size());
+        pedidos.deleteById(pedidoId); // cascade remove os itens
+        pecaService.excluir(pecaId);
+    }
+
+    @Test
+    void orphanRemovalApagaItemRemovidoDoPedido() {
+        Long pecaId = pecaService.criar(pecaDTO("Correia")).getCodigo();
+        Long pedidoId = pedidoService.criar(new PedidoPecasDTO()).getCodigo();
+        pedidoService.adicionarItem(pedidoId, new ItemPedidoPecaDTO(null, pecaId, 1));
+
+        transactionTemplate.executeWithoutResult(s -> {
+            PedidoPecas pedido = pedidos.findById(pedidoId).orElseThrow();
+            pedido.removerItem(pedido.getItens().get(0));
+        });
+
+        assertTrue(pedidoService.buscar(pedidoId).getItens().isEmpty());
+        assertFalse(pedidos.existsByItens_Peca_Codigo(pecaId));
+        pecaService.excluir(pecaId); // sem itens, a peça pode ser excluída
+    }
+
+    @Test
+    void registrosInexistentesRetornamNaoEncontrado() {
+        assertThrows(RecursoNaoEncontradoException.class, () -> pecaService.buscar(Long.MAX_VALUE));
+        assertThrows(RecursoNaoEncontradoException.class, () -> pecaService.excluir(Long.MAX_VALUE));
+        assertThrows(RecursoNaoEncontradoException.class, () -> pecaService.atualizar(Long.MAX_VALUE, pecaDTO("X")));
+        assertThrows(RecursoNaoEncontradoException.class, () -> pedidoService.buscar(Long.MAX_VALUE));
+        assertThrows(RecursoNaoEncontradoException.class, () -> ordemService.excluir(Long.MAX_VALUE));
+    }
+
+    /**
+     * O lock pessimista (@Lock PESSIMISTIC_WRITE) faz a inclusão de item esperar a
+     * transação que muda o status e, depois, rejeitar o pedido já PAGO.
+     */
+    @Test
+    void inclusaoConcorrenteEsperaMudancaDeStatusERejeitaPedidoPago() throws Exception {
+        Long pecaId = pecaService.criar(pecaDTO("Bateria")).getCodigo();
+        Long pedidoId = pedidoService.criar(new PedidoPecasDTO()).getCodigo();
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch lockAdquirido = new CountDownLatch(1);
+        CountDownLatch liberarLock = new CountDownLatch(1);
+        try {
+            Future<?> mudancaStatus = pool.submit(() -> transactionTemplate.executeWithoutResult(s -> {
+                PedidoPecas pedido = pedidos.findByIdForUpdate(pedidoId).orElseThrow();
+                lockAdquirido.countDown();
+                try {
+                    assertTrue(liberarLock.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                pedido.setStatus(StatusPedidoPecas.PAGO);
+            }));
+            assertTrue(lockAdquirido.await(10, TimeUnit.SECONDS));
+
+            Future<PedidoPecasDTO> inclusao = pool.submit(
+                    () -> pedidoService.adicionarItem(pedidoId, new ItemPedidoPecaDTO(null, pecaId, 1)));
+            assertThrows(TimeoutException.class, () -> inclusao.get(300, TimeUnit.MILLISECONDS));
+
+            liberarLock.countDown();
+            mudancaStatus.get(10, TimeUnit.SECONDS);
+
+            ExecutionException erro = assertThrows(ExecutionException.class, () -> inclusao.get(10, TimeUnit.SECONDS));
+            assertInstanceOf(DadosInvalidosException.class, erro.getCause());
+            assertTrue(pedidoService.buscar(pedidoId).getItens().isEmpty());
+        } finally {
+            pool.shutdownNow();
         }
-        assertEquals(1,pecas.findAll().size());
-        pecas.deleteById(p.getCodigo()); assertFalse(pecas.existsById(p.getCodigo()));
-        assertTrue(pecas.findById(p.getCodigo()).isEmpty());
-    }
-    @Test void serviceCrud() {
-        Servico s=servicos.save(new Servico("Troca",60,new BigDecimal("100.00")));
-        assertEquals(60,servicos.findById(s.getCodigo()).orElseThrow().getTempoEstimado().intValue());
-        var created=s.getDataCriacao(); assertTrue(servicos.existsById(s.getCodigo()));
-        s.setNome("Troca nova"); s.setTempoEstimado(90); s=servicos.update(s);
-        assertEquals(created,s.getDataCriacao()); assertEquals("Troca nova",s.getNome()); assertEquals(90,s.getTempoEstimado().intValue());
-        assertEquals(1,servicos.findAll().size()); servicos.deleteById(s.getCodigo());
-        assertTrue(servicos.findById(s.getCodigo()).isEmpty());
-    }
-    @Test void orderAssociationsSurviveRepositoryAndHttpStyleUpdate() {
-        Peca p=peca(); Servico s=servicos.save(new Servico("Troca",60,BigDecimal.TEN));
-        OrdemServico o=ordens.save(new OrdemServico.Builder().descricao("Revisão").pecas(List.of(p)).servicos(List.of(s)).build());
-        assertTrue(ordens.existsById(o.getCodigo())); assertEquals(1,ordens.findAll().size());
-        new OrdemServicoService().atualizar(o.getCodigo(),new OrdemServicoDTO(null,"Revisão anual",StatusOrdemServico.PAGO));
-        o=ordens.findById(o.getCodigo()).orElseThrow();
-        assertEquals(1,o.getPecas().size()); assertEquals(1,o.getServicos().size());
-        assertThrows(ConflitoDadosException.class,()->servicos.deleteById(s.getCodigo()));
-        ordens.deleteById(o.getCodigo()); assertFalse(ordens.existsById(o.getCodigo()));
-        servicos.deleteById(s.getCodigo()); pecas.deleteById(p.getCodigo());
-    }
-    @Test void itemsAndStatusPersistAndReferencesAreProtected() {
-        Peca p=peca(); long id=service.criar(new PedidoPecasDTO()).getCodigo();
-        var dto=service.adicionarItem(id,new ItemPedidoPecaDTO(null,p.getCodigo(),2));
-        assertNotNull(dto.getItens().get(0).getCodigo()); assertEquals(1,pedidos.findAll().size());
-        assertThrows(ConflitoDadosException.class,()->pecas.deleteById(p.getCodigo()));
-        PedidoPecasDTO status=new PedidoPecasDTO();status.setStatus(StatusPedidoPecas.PAGO);
-        service.alterarStatus(id,status);
-        assertEquals(StatusPedidoPecas.PAGO,pedidos.findById(id).orElseThrow().getStatus());
-        assertThrows(DadosInvalidosException.class,()->service.adicionarItem(id,new ItemPedidoPecaDTO(null,p.getCodigo(),1)));
-        pedidos.deleteById(id);assertFalse(pedidos.existsById(id));pecas.deleteById(p.getCodigo());
-    }
-    @Test void updatePedidoPreservesItemIdentityAndCanRemoveItems() {
-        Peca p=peca(); long id=service.criar(new PedidoPecasDTO()).getCodigo();
-        service.adicionarItem(id,new ItemPedidoPecaDTO(null,p.getCodigo(),2));
-        PedidoPecas pedido=pedidos.findById(id).orElseThrow();
-        Long itemId=pedido.getItens().get(0).getCodigo(); pedido.getItens().get(0).setQuantidade(3);
-        pedido=pedidos.update(pedido);
-        assertEquals(itemId,pedido.getItens().get(0).getCodigo());assertEquals(3,pedido.getItens().get(0).getQuantidade().intValue());
-        pedido.setItens(new ArrayList<>());pedido=pedidos.update(pedido);assertTrue(pedido.getItens().isEmpty());
-    }
-    @Test void failedChildInsertRollsBackParent() {
-        Peca missing=novaPeca();missing.setCodigo(Long.MAX_VALUE);
-        PedidoPecas pedido=new PedidoPecas.Builder().adicionarItem(new ItemPedidoPeca.Builder().peca(missing).quantidade(1).build()).build();
-        assertThrows(ConflitoDadosException.class,()->pedidos.save(pedido));
-        assertTrue(pedidos.findAll().isEmpty());
-    }
-    @Test void missingEntitiesReturnNotFound() {
-        assertThrows(RecursoNaoEncontradoException.class,()->new PecaService().buscar(Long.MAX_VALUE));
-        assertThrows(RecursoNaoEncontradoException.class,()->pecas.deleteById(Long.MAX_VALUE));
-        Peca missing=novaPeca();missing.setCodigo(Long.MAX_VALUE);
-        assertThrows(RecursoNaoEncontradoException.class,()->pecas.update(missing));
-    }
-    @Test void concurrentAdditionWaitsForStatusTransactionAndRejectsPaidOrder() throws Exception {
-        Peca p=peca();long id=service.criar(new PedidoPecasDTO()).getCodigo();
-        ExecutorService pool=Executors.newSingleThreadExecutor();
-        CountDownLatch started=new CountDownLatch(1);
-        Future<?> task;
-        try(Connection c=db.getConnection()) {
-            c.setAutoCommit(false);
-            try(PreparedStatement ps=c.prepareStatement("SELECT codigo FROM pedidos_pecas WHERE codigo=? FOR UPDATE")) {
-                ps.setLong(1,id);try(ResultSet rs=ps.executeQuery()){assertTrue(rs.next());}
-            }
-            task=pool.submit(()-> {started.countDown(); return service.adicionarItem(id,new ItemPedidoPecaDTO(null,p.getCodigo(),1));});
-            assertTrue(started.await(5,TimeUnit.SECONDS));
-            assertThrows(TimeoutException.class,()->task.get(200,TimeUnit.MILLISECONDS));
-            try(PreparedStatement ps=c.prepareStatement("UPDATE pedidos_pecas SET status='PAGO' WHERE codigo=?")) {ps.setLong(1,id);ps.executeUpdate();}
-            c.commit();
-            ExecutionException e=assertThrows(ExecutionException.class,()->task.get(5,TimeUnit.SECONDS));
-            assertInstanceOf(DadosInvalidosException.class,e.getCause());
-            assertTrue(pedidos.findById(id).orElseThrow().getItens().isEmpty());
-        } finally {pool.shutdownNow();}
     }
 }

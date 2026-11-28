@@ -1,56 +1,97 @@
 package br.com.mecaniQA.api;
 
 import br.com.mecaniQA.api.controller.PecaController;
-import br.com.mecaniQA.api.dto.ErroDTO;
 import br.com.mecaniQA.api.dto.PecaDTO;
+import br.com.mecaniQA.api.exception.ConflitoDadosException;
+import br.com.mecaniQA.api.exception.DadosInvalidosException;
+import br.com.mecaniQA.api.exception.GlobalExceptionHandler;
+import br.com.mecaniQA.api.exception.PersistenciaException;
+import br.com.mecaniQA.api.exception.RecursoNaoEncontradoException;
 import br.com.mecaniQA.api.service.PecaService;
-import br.com.mecaniQA.api.exception.*;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import java.lang.reflect.Field;
-import static org.junit.jupiter.api.Assertions.*;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+/**
+ * Verifica, via MockMvc, que o GlobalExceptionHandler (@RestControllerAdvice)
+ * converte as exceções nos Status HTTP corretos sem try/catch nos Controllers.
+ */
 class ControllerResponseTest {
 
-       
-                                                                              
-                                                                                      
-       
-    private static PecaController controllerCom(PecaService substituto) throws Exception {
-        PecaController controller = new PecaController();
-        Field campo = PecaController.class.getDeclaredField("service");
-        campo.setAccessible(true);
-        campo.set(controller, substituto);
-        return controller;
+    private PecaService service;
+    private MockMvc mvc;
+
+    @BeforeEach
+    void setUp() {
+        service = mock(PecaService.class);
+        mvc = MockMvcBuilders.standaloneSetup(new PecaController(service))
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
     }
 
-    @Test void invalidIdIs400() {
-        var response = new PecaController().buscar(0L);
-        assertEquals(400, response.getStatusCode().value());
-        assertInstanceOf(ErroDTO.class, response.getBody());
-        assertEquals("Código deve ser positivo.", ((ErroDTO) response.getBody()).getMensagem());
+    @Test
+    void invalidIdIs400() throws Exception {
+        when(service.buscar(0L)).thenThrow(new DadosInvalidosException("Código deve ser positivo."));
+        mvc.perform(get("/api/pecas/0"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.mensagem").value("Código deve ser positivo."));
     }
-    @Test void customExceptionsAreTranslatedLocally() throws Exception {
-        RuntimeException[] errors={new RecursoNaoEncontradoException("Ausente"),new ConflitoDadosException("Vinculado"),new PersistenciaException("SQL confidencial")};
-        int[] status={404,409,500};
-        for(int i=0;i<errors.length;i++) {
-            final RuntimeException error=errors[i];
-            PecaService service=new PecaService() {
-                @Override public PecaDTO buscar(Long id) {throw error;}
-            };
-            var response=controllerCom(service).buscar(1L);
-            assertEquals(status[i],response.getStatusCode().value());
-            String mensagem=((ErroDTO) response.getBody()).getMensagem();
-            assertNotNull(mensagem);
-            assertFalse(mensagem.contains("SQL confidencial"));
-        }
+
+    @Test
+    void notFoundIs404() throws Exception {
+        when(service.buscar(anyLong())).thenThrow(new RecursoNaoEncontradoException("Ausente"));
+        mvc.perform(get("/api/pecas/1"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.mensagem").value("Ausente"));
     }
-    @Test void successfulCreateAndDeleteUse201And204() throws Exception {
-        PecaService service=new PecaService() {
-            @Override public PecaDTO criar(PecaDTO dto) {return dto;}
-            @Override public void excluir(Long id) {}
-        };
-        PecaController controller=controllerCom(service);
-        assertEquals(201,controller.criar(new PecaDTO()).getStatusCode().value());
-        assertEquals(204,controller.excluir(1L).getStatusCode().value());
+
+    @Test
+    void conflictsAre409() throws Exception {
+        doThrow(new ConflitoDadosException("Vinculado")).when(service).excluir(1L);
+        mvc.perform(delete("/api/pecas/1")).andExpect(status().isConflict());
+
+        doThrow(new DataIntegrityViolationException("FK pecas")).when(service).excluir(2L);
+        mvc.perform(delete("/api/pecas/2"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.mensagem", not(containsString("FK"))));
+    }
+
+    @Test
+    void persistenceFailureIs500WithoutLeakingDetails() throws Exception {
+        when(service.buscar(anyLong())).thenThrow(new PersistenciaException("SQL confidencial"));
+        mvc.perform(get("/api/pecas/1"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.mensagem", not(containsString("SQL confidencial"))));
+    }
+
+    @Test
+    void malformedJsonAndWrongPathTypeAre400() throws Exception {
+        mvc.perform(post("/api/pecas").contentType(MediaType.APPLICATION_JSON).content("{nome:"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.mensagem").exists());
+        mvc.perform(get("/api/pecas/abc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.mensagem").exists());
+    }
+
+    @Test
+    void successfulCreateAndDeleteUse201And204() throws Exception {
+        when(service.criar(any(PecaDTO.class))).thenAnswer(inv -> inv.getArgument(0));
+        mvc.perform(post("/api/pecas").contentType(MediaType.APPLICATION_JSON).content("{\"nome\":\"Filtro\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.nome").value("Filtro"));
+        mvc.perform(delete("/api/pecas/1")).andExpect(status().isNoContent());
+        verify(service).excluir(1L);
     }
 }
