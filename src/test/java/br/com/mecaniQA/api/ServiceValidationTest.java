@@ -3,6 +3,7 @@ package br.com.mecaniQA.api;
 import br.com.mecaniQA.api.dto.ItemPedidoPecaDTO;
 import br.com.mecaniQA.api.dto.PecaDTO;
 import br.com.mecaniQA.api.dto.ServicoDTO;
+import br.com.mecaniQA.api.exception.ConflitoDadosException;
 import br.com.mecaniQA.api.exception.DadosInvalidosException;
 import br.com.mecaniQA.api.exception.RecursoNaoEncontradoException;
 import br.com.mecaniQA.api.mapper.PecaMapper;
@@ -11,6 +12,7 @@ import br.com.mecaniQA.api.mapper.ServicoMapper;
 import br.com.mecaniQA.api.model.CategoriaPeca;
 import br.com.mecaniQA.api.model.Peca;
 import br.com.mecaniQA.api.model.Servico;
+import br.com.mecaniQA.api.repository.OrdemServicoRepository;
 import br.com.mecaniQA.api.repository.PecaRepository;
 import br.com.mecaniQA.api.repository.PedidoPecasRepository;
 import br.com.mecaniQA.api.repository.ServicoRepository;
@@ -36,6 +38,9 @@ import static org.mockito.Mockito.*;
 class ServiceValidationTest {
 
     private PecaRepository pecaRepository;
+    private PedidoPecasRepository pedidoRepository;
+    private OrdemServicoRepository ordemRepository;
+    private ServicoRepository servicoRepository;
     private PecaService pecaService;
     private ServicoService servicoService;
     private PedidoPecasService pedidoService;
@@ -44,10 +49,12 @@ class ServiceValidationTest {
     void setUp() {
         Validacao validacao = new Validacao();
         pecaRepository = mock(PecaRepository.class);
-        pecaService = new PecaService(pecaRepository, new PecaMapper(), validacao);
-        servicoService = new ServicoService(mock(ServicoRepository.class), new ServicoMapper(), validacao);
-        pedidoService = new PedidoPecasService(mock(PedidoPecasRepository.class), pecaRepository,
-                new PedidoPecasMapper(), validacao);
+        pedidoRepository = mock(PedidoPecasRepository.class);
+        ordemRepository = mock(OrdemServicoRepository.class);
+        servicoRepository = mock(ServicoRepository.class);
+        pecaService = new PecaService(pecaRepository, pedidoRepository, ordemRepository, new PecaMapper(), validacao);
+        servicoService = new ServicoService(servicoRepository, ordemRepository, new ServicoMapper(), validacao);
+        pedidoService = new PedidoPecasService(pedidoRepository, pecaRepository, new PedidoPecasMapper(), validacao);
     }
 
     private PecaDTO peca() {
@@ -124,6 +131,34 @@ class ServiceValidationTest {
         when(pecaRepository.existsById(99L)).thenReturn(false);
         assertThrows(RecursoNaoEncontradoException.class, () -> pecaService.excluir(99L));
         verify(pecaRepository, never()).deleteById(any());
+    }
+
+    @Test
+    void deletingPecaUsedInPedidoOrOrdemIsConflict() {
+        when(pecaRepository.existsById(1L)).thenReturn(true);
+        when(pedidoRepository.existsByItens_Peca_Codigo(1L)).thenReturn(true);
+        assertThrows(ConflitoDadosException.class, () -> pecaService.excluir(1L));
+
+        when(pecaRepository.existsById(2L)).thenReturn(true);
+        when(ordemRepository.existsByPecas_Codigo(2L)).thenReturn(true);
+        assertThrows(ConflitoDadosException.class, () -> pecaService.excluir(2L));
+
+        verify(pecaRepository, never()).deleteById(any());
+    }
+
+    @Test
+    void deletingServicoUsedInOrdemIsConflict() {
+        when(servicoRepository.existsById(1L)).thenReturn(true);
+        when(ordemRepository.existsByServicos_Codigo(1L)).thenReturn(true);
+        assertThrows(ConflitoDadosException.class, () -> servicoService.excluir(1L));
+        verify(servicoRepository, never()).deleteById(any());
+    }
+
+    @Test
+    void deletingUnlinkedPecaCallsRepository() {
+        when(pecaRepository.existsById(3L)).thenReturn(true);
+        pecaService.excluir(3L);
+        verify(pecaRepository).deleteById(3L);
     }
 
     @Test

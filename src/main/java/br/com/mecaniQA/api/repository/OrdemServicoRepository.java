@@ -20,6 +20,12 @@ public interface OrdemServicoRepository extends JpaRepository<OrdemServico, Long
     /** Derived query: ordens ordenadas pelo código. */
     List<OrdemServico> findAllByOrderByCodigoAsc();
 
+    /** Derived query: existe alguma ordem de serviço vinculada a esta peça? */
+    boolean existsByPecas_Codigo(Long pecaCodigo);
+
+    /** Derived query: existe alguma ordem de serviço vinculada a este serviço? */
+    boolean existsByServicos_Codigo(Long servicoCodigo);
+
     /** JPQL com lock pessimista (equivalente ao antigo SELECT ... FOR UPDATE). */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT o FROM OrdemServico o WHERE o.codigo = :codigo")

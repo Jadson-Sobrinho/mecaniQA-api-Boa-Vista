@@ -28,6 +28,12 @@ public interface PedidoPecasRepository extends JpaRepository<PedidoPecas, Long> 
     List<PedidoPecas> findAllByOrderByCodigoAsc();
 
     /**
+     * Derived query: existe algum pedido com item que use esta peça?
+     * Gera: SELECT ... FROM pedidos_pecas p JOIN itens_pedido_peca i ... WHERE i.peca_codigo = ?
+     */
+    boolean existsByItens_Peca_Codigo(Long pecaCodigo);
+
+    /**
      * JPQL com lock pessimista (equivalente ao antigo SELECT ... FOR UPDATE):
      * garante que duas requisições não alterem o mesmo pedido ao mesmo tempo.
      */

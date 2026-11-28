@@ -1,10 +1,12 @@
 package br.com.mecaniQA.api.service;
 
 import br.com.mecaniQA.api.dto.ServicoDTO;
+import br.com.mecaniQA.api.exception.ConflitoDadosException;
 import br.com.mecaniQA.api.exception.DadosInvalidosException;
 import br.com.mecaniQA.api.exception.RecursoNaoEncontradoException;
 import br.com.mecaniQA.api.mapper.ServicoMapper;
 import br.com.mecaniQA.api.model.Servico;
+import br.com.mecaniQA.api.repository.OrdemServicoRepository;
 import br.com.mecaniQA.api.repository.ServicoRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,11 +21,14 @@ import java.util.List;
 public class ServicoService {
 
     private final ServicoRepository repository;
+    private final OrdemServicoRepository ordens;
     private final ServicoMapper mapper;
     private final Validacao validacao;
 
-    public ServicoService(ServicoRepository repository, ServicoMapper mapper, Validacao validacao) {
+    public ServicoService(ServicoRepository repository, OrdemServicoRepository ordens,
+                          ServicoMapper mapper, Validacao validacao) {
         this.repository = repository;
+        this.ordens = ordens;
         this.mapper = mapper;
         this.validacao = validacao;
     }
@@ -57,8 +62,12 @@ public class ServicoService {
         if (!repository.existsById(id)) {
             throw new RecursoNaoEncontradoException("Registro não encontrado.");
         }
+        // Regra de negócio: serviço usado em ordem de serviço não pode ser excluído (409).
+        if (ordens.existsByServicos_Codigo(id)) {
+            throw new ConflitoDadosException(PecaService.MENSAGEM_VINCULADA);
+        }
         repository.deleteById(id);
-        // Executa o DELETE agora para que violações de FK virem 409 nesta chamada.
+        // Executa o DELETE agora: a FK do banco continua como proteção final (-> 409).
         repository.flush();
     }
 

@@ -5,6 +5,7 @@ import br.com.mecaniQA.api.dto.OrdemServicoDTO;
 import br.com.mecaniQA.api.dto.PecaDTO;
 import br.com.mecaniQA.api.dto.PedidoPecasDTO;
 import br.com.mecaniQA.api.dto.ServicoDTO;
+import br.com.mecaniQA.api.exception.ConflitoDadosException;
 import br.com.mecaniQA.api.exception.DadosInvalidosException;
 import br.com.mecaniQA.api.exception.RecursoNaoEncontradoException;
 import br.com.mecaniQA.api.model.CategoriaPeca;
@@ -28,7 +29,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
@@ -147,8 +147,11 @@ class MySqlIntegrationTest {
             assertEquals(1, recarregada.getServicos().size());
         });
 
-        // FK ON DELETE RESTRICT: serviço vinculado a uma ordem não pode ser excluído (409)
-        assertThrows(DataIntegrityViolationException.class, () -> servicoService.excluir(servico.getCodigo()));
+        // serviço/peça vinculados a uma ordem não podem ser excluídos (409)
+        assertThrows(ConflitoDadosException.class, () -> servicoService.excluir(servico.getCodigo()));
+        assertThrows(ConflitoDadosException.class, () -> pecaService.excluir(peca.getCodigo()));
+        assertTrue(ordens.existsByPecas_Codigo(peca.getCodigo()));
+        assertTrue(ordens.existsByServicos_Codigo(servico.getCodigo()));
 
         ordemService.excluir(ordem.getCodigo());
         servicoService.excluir(servico.getCodigo());
@@ -168,7 +171,8 @@ class MySqlIntegrationTest {
         assertEquals(pecaId, comItem.getItens().get(0).getPecaCodigo());
 
         // peça usada em pedido não pode ser excluída (409)
-        assertThrows(DataIntegrityViolationException.class, () -> pecaService.excluir(pecaId));
+        assertTrue(pedidos.existsByItens_Peca_Codigo(pecaId));
+        assertThrows(ConflitoDadosException.class, () -> pecaService.excluir(pecaId));
 
         PedidoPecasDTO status = new PedidoPecasDTO();
         status.setStatus(StatusPedidoPecas.PAGO);
@@ -193,6 +197,7 @@ class MySqlIntegrationTest {
         });
 
         assertTrue(pedidoService.buscar(pedidoId).getItens().isEmpty());
+        assertFalse(pedidos.existsByItens_Peca_Codigo(pecaId));
         pecaService.excluir(pecaId); // sem itens, a peça pode ser excluída
     }
 

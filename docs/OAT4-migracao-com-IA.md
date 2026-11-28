@@ -145,6 +145,8 @@ Todos são interfaces `@Repository` que estendem `JpaRepository<Entidade, Long>`
 | `SELECT * FROM pecas ORDER BY codigo` | derived query `findAllByOrderByCodigoAsc()` |
 | `SELECT ... WHERE codigo = ? FOR UPDATE` | `@Query("SELECT p FROM PedidoPecas p WHERE p.codigo = :codigo")` + `@Lock(PESSIMISTIC_WRITE)` |
 | `withItems(...)` com JOIN manual | `@EntityGraph(attributePaths = {"itens", "itens.peca"})` |
+| (regra nova) peça usada em algum pedido? | derived query `PedidoPecasRepository.existsByItens_Peca_Codigo(Long)` |
+| (regra nova) peça/serviço usado em alguma ordem? | derived queries `OrdemServicoRepository.existsByPecas_Codigo(Long)` e `existsByServicos_Codigo(Long)` |
 | `insert/update/delete` manuais | `save`, `saveAndFlush`, `deleteById` herdados |
 
 **Arquivos removidos:** `config/ConnectionFactory.java`, `repository/JdbcSupport.java`,
@@ -173,7 +175,7 @@ Não há mais `getInstance()` nem `new ...Service()` / `new ...Repository()` no 
 | `HttpMessageNotReadableException` | 400 | JSON mal formado / enum inexistente |
 | `MethodArgumentTypeMismatchException` | 400 | ex.: `/api/pecas/abc` |
 | `RecursoNaoEncontradoException` | 404 | |
-| `ConflitoDadosException` | 409 | |
+| `ConflitoDadosException` | 409 | lançada pelos Services ao excluir peça/serviço vinculado |
 | `DataIntegrityViolationException` | 409 | FK/constraint do MySQL (ex.: excluir peça usada em pedido) |
 | `PersistenciaException` / `DataAccessException` | 500 | detalhes só no log, nunca na resposta |
 
@@ -186,9 +188,14 @@ Os 21 métodos dos Controllers passaram de ~12 linhas de `try/catch` cada para u
 1. **`deleteById` do Spring Data não falha para IDs inexistentes.** Na OAT 3, excluir um registro
    inexistente retornava 404. Para manter o contrato, os Services verificam `existsById` antes de
    excluir e lançam `RecursoNaoEncontradoException`.
-2. **Violação de FK só aparece no *flush*.** Com JPA, o `DELETE` só vai ao banco no commit. Os
-   Services chamam `flush()` após excluir, para que a `DataIntegrityViolationException` seja
-   lançada dentro da operação e convertida em **409** pelo handler.
+2. **Exclusão de registros vinculados deve continuar retornando 409 com exceção customizada.**
+   Na OAT 3 o 409 vinha da tradução manual do erro de FK do MySQL para `ConflitoDadosException`.
+   Agora a regra é verificada explicitamente no Service, antes do `DELETE`, com derived queries
+   (`existsByItens_Peca_Codigo`, `existsByPecas_Codigo`, `existsByServicos_Codigo`). Se houver
+   vínculo, o Service lança `ConflitoDadosException`, que o `GlobalExceptionHandler` converte em
+   **409** com a mesma mensagem da OAT 3. Como segunda proteção (por exemplo, um vínculo criado por
+   outra requisição ao mesmo tempo), o Service chama `flush()` após excluir: a FK do banco barra a
+   exclusão e a `DataIntegrityViolationException` também vira **409**.
 3. **`LazyInitializationException`.** Os relacionamentos são `LAZY`; a conversão para DTO acontece
    dentro do `@Transactional` do Service e os itens do pedido são buscados com `@EntityGraph`.
    Com isso foi possível desligar o `open-in-view`.
@@ -209,7 +216,7 @@ Os 21 métodos dos Controllers passaram de ~12 linhas de `try/catch` cada para u
 | Verificação | Resultado |
 |-------------|-----------|
 | `./gradlew test` sem banco | ✅ testes unitários e de arquitetura passam (integração é pulada) |
-| `./gradlew test` com MySQL 8.4 (`mecaniqa_test`) | ✅ 31 testes, 0 falhas |
+| `./gradlew test` com MySQL 8.4 (`mecaniqa_test`) | ✅ 34 testes, 0 falhas |
 | Collection `OAT3.postman_collection.json` (Newman) | ✅ 22 requisições, 23 asserções, 0 falhas |
 | Collection `TESTES - User Story.postman_collection.json` | ✅ 22 requisições, 23 asserções, 0 falhas |
 | Persistência após reiniciar a API | ✅ pedido e itens continuam no banco |
@@ -223,7 +230,8 @@ Testes automatizados:
   `try/catch` nem acessam repositórios.
 - `ControllerResponseTest` — MockMvc + `GlobalExceptionHandler` (400/404/409/500, 201/204).
 - `ServiceValidationTest` — regras de validação com dependências injetadas (Mockito).
-- `MySqlIntegrationTest` — CRUD completo, vínculos da ordem, cascade/orphanRemoval, FK → 409 e
+- `MySqlIntegrationTest` — CRUD completo, vínculos da ordem, cascade/orphanRemoval, exclusão de
+  registro vinculado → `ConflitoDadosException` (409), derived queries de vínculo e
   lock pessimista concorrente, em MySQL real.
 
 ---
@@ -260,9 +268,9 @@ Os endpoints são os mesmos da OAT 3 (`/api/pecas`, `/api/servicos`, `/api/pedid
 | Mapeamento completo das entidades (`@Entity`, `@Table`, `@Id`, `@GeneratedValue`, `@Column`, relacionamentos) | 2,00 | `model/Peca`, `Servico`, `PedidoPecas`, `ItemPedidoPeca`, `OrdemServico` |
 | Remoção completa do JDBC legado (Connection, PreparedStatement, ResultSet, SQL manual, ResultSet Mappers, `Repository<T, ID>`) | 1,00 | arquivos removidos (seção 4.3) + `Oat4ArchitectureTest` |
 | Repositórios `@Repository` estendendo `JpaRepository<T, ID>` | 1,25 | `repository/*Repository.java` |
-| Derived queries / `@Query` JPQL com CRUD funcional no MySQL | 0,75 | `findAllByOrderByCodigoAsc`, `findByIdForUpdate` (`@Query` + `@Lock`), `@EntityGraph` |
+| Derived queries / `@Query` JPQL com CRUD funcional no MySQL | 0,75 | derived queries `findAllByOrderByCodigoAsc`, `existsByItens_Peca_Codigo`, `existsByPecas_Codigo`, `existsByServicos_Codigo`; `findByIdForUpdate` (`@Query` JPQL + `@Lock`); `@EntityGraph` |
 | Beans via annotations (`@Component`, `@Service`, `@Repository`, `@RestController`), sem Singletons/`new` | 1,00 | `mapper/`, `service/`, `controller/`, `Validacao` |
 | Injeção de dependências (construtor) entre Controllers, Services, Mappers e Repositories | 0,75 | construtores de todos os Controllers e Services |
 | Controle transacional (`@Transactional`) na camada de Service | 0,75 | `service/*Service.java` |
-| `@RestControllerAdvice` + `@ExceptionHandler` substituindo os `try/catch` | 0,75 | `exception/GlobalExceptionHandler.java`, `controller/` |
+| `@RestControllerAdvice` + `@ExceptionHandler` substituindo os `try/catch` | 0,75 | `exception/GlobalExceptionHandler.java`, `controller/`; exceções customizadas lançadas pelos Services (`DadosInvalidos`, `RecursoNaoEncontrado`, `ConflitoDados`) |
 | Arquitetura em camadas (Controller → Service → Repository com DTOs) e endpoints íntegros | 0,75 | Controllers só usam Services/DTOs; collections do Postman 100% verdes |
