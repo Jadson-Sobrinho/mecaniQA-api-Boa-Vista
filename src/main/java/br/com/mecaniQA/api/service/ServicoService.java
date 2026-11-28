@@ -1,37 +1,79 @@
 package br.com.mecaniQA.api.service;
 
-import java.util.List;
 import br.com.mecaniQA.api.dto.ServicoDTO;
-import br.com.mecaniQA.api.model.Servico;
+import br.com.mecaniQA.api.exception.DadosInvalidosException;
+import br.com.mecaniQA.api.exception.RecursoNaoEncontradoException;
 import br.com.mecaniQA.api.mapper.ServicoMapper;
+import br.com.mecaniQA.api.model.Servico;
 import br.com.mecaniQA.api.repository.ServicoRepository;
-import br.com.mecaniQA.api.exception.*;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
+
+/**
+ * Regras de negócio de serviços. Dependências recebidas por injeção via construtor.
+ */
+@Service
+@Transactional(readOnly = true)
 public class ServicoService {
+
     private final ServicoRepository repository;
-                                                                    
-    public ServicoService() { this.repository = ServicoRepository.getInstance(); }
-    public List<ServicoDTO> listar() { return repository.findAll().stream().map(ServicoMapper::toDTO).toList(); }
-    public ServicoDTO buscar(Long id) { return ServicoMapper.toDTO(require(id)); }
-    private Servico require(Long id) {
-        Validacao.id(id);
-        return repository.findById(id).orElseThrow(() -> new RecursoNaoEncontradoException("Servico não encontrado(a)."));
+    private final ServicoMapper mapper;
+    private final Validacao validacao;
+
+    public ServicoService(ServicoRepository repository, ServicoMapper mapper, Validacao validacao) {
+        this.repository = repository;
+        this.mapper = mapper;
+        this.validacao = validacao;
     }
+
+    public List<ServicoDTO> listar() {
+        return repository.findAllByOrderByCodigoAsc().stream().map(mapper::toDTO).toList();
+    }
+
+    public ServicoDTO buscar(Long id) {
+        return mapper.toDTO(require(id));
+    }
+
+    @Transactional
     public ServicoDTO criar(ServicoDTO dto) {
         validar(dto);
-        return ServicoMapper.toDTO(repository.save(ServicoMapper.toEntity(dto)));
+        Servico servico = mapper.toEntity(dto);
+        return mapper.toDTO(repository.save(servico));
     }
+
+    @Transactional
     public ServicoDTO atualizar(Long id, ServicoDTO dto) {
-        require(id); validar(dto);
-        Servico e = ServicoMapper.toEntity(dto); e.setCodigo(id);
-        return ServicoMapper.toDTO(repository.update(e));
+        Servico existente = require(id);
+        validar(dto);
+        mapper.atualizarEntidade(dto, existente);
+        return mapper.toDTO(repository.saveAndFlush(existente));
     }
-    public void excluir(Long id) { Validacao.id(id); repository.deleteById(id); }
+
+    @Transactional
+    public void excluir(Long id) {
+        validacao.id(id);
+        if (!repository.existsById(id)) {
+            throw new RecursoNaoEncontradoException("Registro não encontrado.");
+        }
+        repository.deleteById(id);
+        // Executa o DELETE agora para que violações de FK virem 409 nesta chamada.
+        repository.flush();
+    }
+
+    private Servico require(Long id) {
+        validacao.id(id);
+        return repository.findById(id)
+                .orElseThrow(() -> new RecursoNaoEncontradoException("Servico não encontrado(a)."));
+    }
+
     private void validar(ServicoDTO dto) {
-        Validacao.required(dto,"Dados");
-        Validacao.text(dto.getNome(),"Nome",150);
-        if (dto.getTempoEstimado() == null || dto.getTempoEstimado() <= 0)
+        validacao.required(dto, "Dados");
+        validacao.text(dto.getNome(), "Nome", 150);
+        if (dto.getTempoEstimado() == null || dto.getTempoEstimado() <= 0) {
             throw new DadosInvalidosException("Tempo estimado deve ser informado em minutos e ser maior que zero.");
-        Validacao.money(dto.getCustoTabelado(),"Custo tabelado");
+        }
+        validacao.money(dto.getCustoTabelado(), "Custo tabelado");
     }
 }
